@@ -100,52 +100,38 @@ function pick(obj, keys) {
 
 function formatOrder(order) {
   if (!order || typeof order !== "object") return "(пустой заказ)";
-  const id = pick(order, ["id", "orderId", "eatsId", "EatsId", "partnerOrderId"]);
+  // Реальный формат компактной карточки заказа в /v2/active — snake_case
+  const id = order.order_nr || order.orderNr || order.id || order.orderId || "";
+  const status = order.status || "";
+  const deliveryStatus = order.delivery_status || "";
   const lines = [];
   lines.push("📦 Новый заказ" + (id ? " " + id : ""));
   lines.push("────────────────");
 
-  // клиент
-  const client = pick(order, ["client", "customer", "clientInfo"]) || {};
-  const clientName = pick(order, ["clientName", "customerName"])
-    || pick(client, ["name", "clientName", "firstName"]);
-  if (clientName) lines.push("👤 Клиент: " + clientName);
+  if (status) lines.push("🔄 Статус: " + status + (deliveryStatus ? " (" + deliveryStatus + ")" : ""));
 
-  // телефон
-  const phone = pick(order, ["phone", "phoneNumber", "PhoneNumber"])
-    || pick(client, ["phone", "phoneNumber"]);
-  if (phone) lines.push("📞 Телефон: " + phone);
-
-  // адрес
-  const addrObj = pick(order, ["deliveryAddress", "address", "delivery"] );
-  let addr = null;
-  if (typeof addrObj === "string") addr = addrObj;
-  else if (addrObj && typeof addrObj === "object") {
-    addr = addrObj.full || addrObj.text || addrObj.address
-      || [addrObj.city, addrObj.street, addrObj.house, addrObj.flat].filter(Boolean).join(", ");
+  // позиции и сумма
+  const itemsCount = order.items_count;
+  if (itemsCount !== undefined && itemsCount !== null) lines.push("🧾 Позиций: " + itemsCount);
+  const sum = order.sum;
+  if (sum !== undefined && sum !== null) {
+    let currencyText = "";
+    const cur = order.currency;
+    if (cur && typeof cur === "object" && cur.text) currencyText = " " + cur.text;
+    else if (cur && typeof cur === "object" && cur.code) currencyText = " " + cur.code;
+    lines.push("💰 Сумма: " + sum + currencyText);
   }
-  if (addr) lines.push("📍 Адрес: " + addr);
 
-  // позиции: ищем массив items
-  const items = pick(order, ["items", "positions", "products", "itemsList", "orderItems", "orderItemsList"]);
-  lines.push("── Позиции ──");
-  if (Array.isArray(items) && items.length) {
-    for (const it of items) {
-      const n = pick(it, ["name", "title", "productName", "ProductName", "itemName"])
-        || pick(it, ["product", "item"]) || "?";
-      let q = pick(it, ["quantity", "count", "amount", "OrderItemQuantity"]);
-      const price = pick(it, ["price"]);
-      let line = "• " + n;
-      if (q !== undefined) line += " x " + q;
-      if (price !== undefined) line += " (" + price + " руб)";
-      lines.push(line);
-    }
-  } else {
-    lines.push("(позиции не найдены — поля структуры уточнить на живом заказе)");
-    // чтобы не терять данные — подстраховка сырым видом
-    const raw = JSON.stringify(order);
-    if (raw && raw.length < 1800) lines.push("RAW: " + raw);
-  }
+  // время доставки
+  const arrive = order.courier_approximate_arrival_time;
+  const endDate = order.end_date;
+  if (arrive) lines.push("🕒 К курьеру: " + arrive);
+  else if (endDate) lines.push("🕒 К: " + endDate);
+  const created = order.created_at;
+  if (created) lines.push("⏱ Создан: " + created);
+
+  // полные детали (позиции/адрес/клиент) в этом списке отсутствуют — нужен детальный endpoint
+  lines.push("(детали заказа подгружаются отдельным запросом; состав, адрес и клиент — см. логи)");
 
   return lines.join("\n");
 }
@@ -157,14 +143,15 @@ function collectOrders(payload) {
     for (const group of payload.orders_by_status) {
       if (Array.isArray(group.orders)) {
         for (const o of group.orders) {
-          const id = pick(o, ["id", "orderId", "eatsId"]);
+          // Реальный формат кабинета: id в snake_case поле order_nr
+          const id = pick(o, ["id", "orderId", "eatsId", "order_nr", "orderNr", "orderNumber"]);
           if (id) list.push({ id: String(id), order: o, status: group.status });
         }
       }
     }
   } else if (Array.isArray(payload)) {
     for (const o of payload) {
-      const id = pick(o, ["id", "orderId", "eatsId"]);
+      const id = pick(o, ["id", "orderId", "eatsId", "order_nr", "orderNr", "orderNumber"]);
       if (id) list.push({ id: String(id), order: o, status: o.status });
     }
   }
@@ -262,15 +249,6 @@ async function main() {
             const o = g.orders[0];
             respShape.firstOrderKeys = Object.keys(o);
             respShape.firstOrderStatus = g.status;
-            // временно: полная структура первого заказа для доводки парсинга (типы и размеры полей)
-            respShape.firstOrderShape = {};
-            for (const k of Object.keys(o)) {
-              const v = o[k];
-              if (v === null) respShape.firstOrderShape[k] = "null";
-              else if (Array.isArray(v)) respShape.firstOrderShape[k] = "array[" + v.length + "]";
-              else if (typeof v === "object") respShape.firstOrderShape[k] = "object:" + Object.keys(v).join(",");
-              else respShape.firstOrderShape[k] = typeof v;
-            }
             break;
           }
         }
