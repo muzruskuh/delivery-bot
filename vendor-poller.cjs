@@ -130,9 +130,6 @@ function formatOrder(order) {
   const created = order.created_at;
   if (created) lines.push("⏱ Создан: " + created);
 
-  // полные детали (позиции/адрес/клиент) в этом списке отсутствуют — нужен детальный endpoint
-  lines.push("(детали заказа подгружаются отдельным запросом; состав, адрес и клиент — см. логи)");
-
   return lines.join("\n");
 }
 
