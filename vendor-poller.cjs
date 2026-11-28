@@ -1,27 +1,31 @@
 // ПОЛЛЕР ЗАКАЗОВ ЯНДЕКС ЕДЫ (без официального API, через внутренний API кабинета vendor.yandex.ru)
 //
-// Идея: повторяет именно то, что делает браузер кабинета после входа — дёргает внутренний
-// endpoint активных заказов. Официальный токен Яндекса не нужен: используется OAuth-токен
-// Яндекс ID (заголовок x-oauth), который вставляется в env.
+// Идея: повторяет именно то, что делает браузер кабинета после входа — дёргает внутренние
+// endpoint'ы. Официальный токен Яндекса не нужен: используется OAuth-токен Яндекс ID
+// (заголовок x-oauth), который вставляется в env.
 //
 // Как работает:
 //  1. Каждые POLL_INTERVAL_MS (по умолч. 30с) делает GET /v2/active.
-//  2. Сравнивает id заказов с уже виденными (файл .seen-orders).
-//  3. Новый заказ со статусом "new":
+//  2. Для каждого заказа при необходимости дёргает детальный endpoint
+//     GET /v1/order?order_nr=<id> — оттуда берём ПОЗИЦИИ (названия, кол-во, цена, вес).
+//  3. Помнит для каждого заказа его последний статус (файл .seen-orders).
+//  4. Новый заказ:
 //       - в CHAT_ALERT_ID  -> "‼️Яндекс ‼️"
-//       - в CHAT_ORDERS_ID -> полный заказ (названия позиций и количества)
-//  4. Если токен протух (401/403/редирект на вход) -> пишет САМ в CHAT_ADMIN_ID,
+//       - в CHAT_ORDERS_ID -> полный заказ со составом
+//     Смена статуса ранее виденного заказа (accepted -> ready -> ...):
+//       - в CHAT_ALERT_ID  -> короткое "‼️Яндекс: <статус> ‼️"
+//       - в CHAT_ORDERS_ID -> короткое сообщение «Статус изменился: <статус>» (без повтора позиций)
+//  5. Если токен протух (401/403/редирект на вход) -> пишет САМ в CHAT_ADMIN_ID,
 //     что нужно вставить свежий токен в env (и только один раз, без спама).
-//
+
 // ENV:
 //  BOT_TOKEN          — токен Telegram-бота (тот же, что у bot.cjs)
-//  CHAT_ALERT_ID      — чат, куда шлём "‼️Яндекс ‼️"
+//  CHAT_ALERT_ID      — чат, куда шлём короткие уведомления ("‼️Яндекс ‼️" / смену статуса)
 //  CHAT_ORDERS_ID     — чат, куда шлём полный заказ
 //  CHAT_ORDERS_THREAD_ID — (опц.) в форумных группах — id темы, куда слать полный заказ
-//  CHAT_ALERT_THREAD_ID   — (опц.) в форумных группах — id темы, куда слать "‼️Яндекс ‼️"
+//  CHAT_ALERT_THREAD_ID   — (опц.) в форумных группах — id темы, куда слать короткие уведомления
 //  CHAT_ADMIN_ID      — лог-чат: бот пишет сюда ТЕХНИЧЕСКИЕ сообщения (токен протух,
 //                       ошибки сети/Telegram). СЛУЖЕБНАЯ почта, отдельно от чатов с людьми.
-//                       (если нет — берём CHAT_ORDERS_ID)
 //  VENDOR_OAUTH       — Bearer-токен из кабинета (y0__...)
 //  VENDOR_PARTNER_ID  — x-partner-id из кабинета
 //  VENDOR_API_URL     — по умолчанию https://vendor.yandex.ru
@@ -49,23 +53,37 @@ async function logError(msg) {
 }
 
 const TG_API = "https://api.telegram.org/bot" + TOKEN;
-const ACTIVE_URL = VENDOR_API_URL + "/4.0/restapp-front/eats-restapp-orders/v2/active";
+const BASE_API = VENDOR_API_URL + "/4.0/restapp-front/eats-restapp-orders";
+const ACTIVE_URL = BASE_API + "/v2/active";
+const ORDER_URL = BASE_API + "/v1/order"; // детальная карточка заказа: ?order_nr=<id>
 const SEEN_FILE = __dirname + "/.seen-orders";
 // Диагностика: поллер пишет сюда итог каждого тика, health-сервер отдаёт его на /diag.
 const DIAG_FILE = __dirname + "/.poller-diag.json";
 
 const fs = require("fs");
 
+// Состояние: карта orderNr -> последний виденный статус.
+// Список строк переживает выход из формата ["id","id2"] → станет картой при первом тике.
 function loadSeen() {
+  const map = {};
   try {
-    const arr = JSON.parse(fs.readFileSync(SEEN_FILE, "utf8"));
-    return new Set(Array.isArray(arr) ? arr : []);
-  } catch (e) { return new Set(); }
+    const data = JSON.parse(fs.readFileSync(SEEN_FILE, "utf8"));
+    if (Array.isArray(data)) {
+      // старая версия — просто список id. Об NP заказ помним как "", статус узнаем на 1-м тике.
+      for (const id of data) map[String(id)] = "";
+    } else if (data && typeof data === "object") {
+      for (const k of Object.keys(data)) map[k] = String(data[k] || "");
+    }
+  } catch (e) { /* нет файла */ }
+  return map;
 }
-function saveSeen() {
-  // просто пишем текущий Set (он уже ограничен). cap для надёжности.
-  const arr = Array.from(seen).slice(-2000);
-  try { fs.writeFileSync(SEEN_FILE, JSON.stringify(arr)); } catch (e) { /* не критично */ }
+function saveSeen(map) {
+  // cap на размер карты, чтобы файл не рос бесконечно
+  const keys = Object.keys(map);
+  if (keys.length > 10000) {
+    for (const k of keys.slice(0, keys.length - 10000)) delete map[k];
+  }
+  try { fs.writeFileSync(SEEN_FILE, JSON.stringify(map)); } catch (e) { /* не критично */ }
 }
 
 // ---------- Telegram ----------
@@ -86,51 +104,144 @@ async function tgSend(chatId, text, threadId) {
   }
 }
 
-// ---------- Парсинг заказа ----------
-// Реальную структуру полей мы ещё НЕ сняли (заказов пока не было). Пишем дефензивно:
-// перебираем типичные имена полей, чтобы корректно отдать состав и клиента на живом заказе,
-// и выводим "сырой" блок, если поля устроены иначе (для первой доводки).
-function pick(obj, keys) {
-  if (!obj || typeof obj !== "object") return undefined;
-  for (const k of keys) {
-    if (obj[k] !== undefined && obj[k] !== null) return obj[k];
-  }
-  return undefined;
+// ---------- HTTP к кабинету ----------
+function cabHeaders() {
+  return {
+    "accept": "application/json, text/plain, */*",
+    "x-oauth": "Bearer " + VENDOR_OAUTH,
+    "x-partner-id": VENDOR_PARTNER_ID,
+    "x-platform": "restapp_web_desktop",
+    "x-app-version": process.env.VENDOR_APP_VERSION || "1.169.0",
+    "x-language": "ru",
+    "x-device-id": "web_device_id",
+    "referer": VENDOR_API_URL + "/active",
+    "user-agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/150 Safari/537.36"
+  };
+}
+async function cabGet(url, wantJson /* bool */) {
+  const res = await fetch(url, {
+    method: "GET",
+    headers: cabHeaders(),
+    signal: AbortSignal.timeout(15000)
+  });
+  const text = await res.text();
+  let json = null;
+  try { json = JSON.parse(text); } catch (e) {}
+  const authFail = res.status === 401 || res.status === 403 || (wantJson && res.status >= 400 && json === null);
+  return { ok: res.ok, status: res.status, text, json, authFail };
 }
 
-function formatOrder(order) {
-  if (!order || typeof order !== "object") return "(пустой заказ)";
-  // Реальный формат компактной карточки заказа в /v2/active — snake_case
-  const id = order.order_nr || order.orderNr || order.id || order.orderId || "";
-  const status = order.status || "";
-  const deliveryStatus = order.delivery_status || "";
+// ---------- Парсинг заказа ----------
+function num(s) {
+  const n = Number(s);
+  return isFinite(n) ? n : null;
+}
+
+// Форматируем ПОЛНЫЙ заказ (новый): статус, состав, суммы, время.
+function formatOrder(detail) {
+  if (!detail || typeof detail !== "object") return "(пустой заказ)";
+  const id = detail.order_nr || detail.orderNr || detail.id || "";
+  const status = detail.status || "";
+  const deliveryStatus = detail.delivery_status || "";
   const lines = [];
   lines.push("📦 Новый заказ" + (id ? " " + id : ""));
   lines.push("────────────────");
 
   if (status) lines.push("🔄 Статус: " + status + (deliveryStatus ? " (" + deliveryStatus + ")" : ""));
 
-  // позиции и сумма
-  const itemsCount = order.items_count;
-  if (itemsCount !== undefined && itemsCount !== null) lines.push("🧾 Позиций: " + itemsCount);
-  const sum = order.sum;
+  // состав
+  if (Array.isArray(detail.items) && detail.items.length) {
+    lines.push("🧾 Состав:");
+    const curSign = (detail.currency && (detail.currency.sign || detail.currency.text)) || "";
+    for (const it of detail.items) {
+      const name = it.name || it.title || "—";
+      const qty = it.quantity !== undefined && it.quantity !== null ? it.quantity : "";
+      let price = "";
+      if (it.sum !== undefined && it.sum !== null) price = " · " + it.sum + (curSign || "");
+      let unit = "";
+      if (it.weight) unit = " (" + it.weight + ")";
+      if (qty !== "" && qty !== 1) {
+        lines.push(" • " + name + unit + " ×" + qty + price);
+      } else {
+        lines.push(" • " + name + unit + price);
+      }
+    }
+  } else {
+    const countLine = detail.items_count !== undefined && detail.items_count !== null
+      ? ": " + detail.items_count : "";
+    lines.push("🧾 Позиций" + countLine);
+  }
+
+  // место (ресторан) — только название, если есть
+  if (detail.place && detail.place.name) lines.push("🏪 " + detail.place.name);
+
+  // сумма
+  const sum = detail.sum;
   if (sum !== undefined && sum !== null) {
     let currencyText = "";
-    const cur = order.currency;
+    const cur = detail.currency;
     if (cur && typeof cur === "object" && cur.text) currencyText = " " + cur.text;
     else if (cur && typeof cur === "object" && cur.code) currencyText = " " + cur.code;
     lines.push("💰 Сумма: " + sum + currencyText);
   }
 
   // время доставки
-  const arrive = order.courier_approximate_arrival_time;
-  const endDate = order.end_date;
-  if (arrive) lines.push("🕒 К курьеру: " + arrive);
-  else if (endDate) lines.push("🕒 К: " + endDate);
-  const created = order.created_at;
+  const arrive = detail.courier_approximate_arrival_time || detail.end_date;
+  const ld = detail.localized_dates;
+  if (ld && ld.approximate_arrival_time) lines.push("🕒 К курьеру: " + ld.approximate_arrival_time);
+  else if (ld && ld.end_date) lines.push("🕒 К: " + ld.end_date);
+  else if (arrive) lines.push("🕒 К: " + arrive);
+
+  // клиент/адрес: в детальной карточке нет телефона/адреса клиента, но есть ресторан и кол-во персон
+  if (detail.count_persons) lines.push("👥 Персон: " + detail.count_persons);
+
+  const created = detail.created_at || (detail.localized_dates && detail.localized_dates.created_at);
   if (created) lines.push("⏱ Создан: " + created);
 
   return lines.join("\n");
+}
+
+// Короткое сообщение о СМЕНЕ статуса ранее виденного заказа.
+function formatStatusChange(detail, oldStatus) {
+  const id = detail.order_nr || detail.orderNr || detail.id || "";
+  const status = detail.status || "";
+  const deliveryStatus = detail.delivery_status || "";
+  const lines = [];
+  lines.push("🔄 Заказ " + id);
+  if (oldStatus) lines.push("Был: " + oldStatus);
+  lines.push("Стал: " + status + (deliveryStatus && deliveryStatus !== status ? " (" + deliveryStatus + ")" : ""));
+  if (Array.isArray(detail.items) && detail.items.length) {
+    lines.push("🧾 " + detail.items_count + " поз.");
+  }
+  const sum = detail.sum;
+  if (sum !== undefined && sum !== null) {
+    let cur = "";
+    if (detail.currency && typeof detail.currency === "object") cur = detail.currency.text || detail.currency.code || "";
+    lines.push("💰 " + sum + (cur ? " " + cur : ""));
+  }
+  return lines.join("\n");
+}
+
+// человеко-читаемый короткий статус для алерта
+function statusLabel(st) {
+  if (!st) return "";
+  const map = {
+    "new":            "новый",
+    "accepted":       "принят",
+    "prep_queued":    "в очереди на готовку",
+    "preparation":    "готовим",
+    "cooking":        "готовим",
+    "ready":          "готов",
+    "in_delivery":    "у курьера",
+    "taken_by_courier": "передан курьеру",
+    "courier_here":   "курьер на месте",
+    "delivering":     "везём",
+    "delivered":      "доставлен",
+    "released":       "завершён",
+    "cancelled":      "отменён",
+    "canceled":       "отменён"
+  };
+  return map[st] || st;
 }
 
 // собираем все заказы из orders_by_status
@@ -140,7 +251,6 @@ function collectOrders(payload) {
     for (const group of payload.orders_by_status) {
       if (Array.isArray(group.orders)) {
         for (const o of group.orders) {
-          // Реальный формат кабинета: id в snake_case поле order_nr
           const id = pick(o, ["id", "orderId", "eatsId", "order_nr", "orderNr", "orderNumber"]);
           if (id) list.push({ id: String(id), order: o, status: group.status });
         }
@@ -154,34 +264,24 @@ function collectOrders(payload) {
   }
   return list;
 }
-
-// ---------- HTTP к кабинету ----------
-async function fetchActive() {
-  const res = await fetch(ACTIVE_URL, {
-    method: "GET",
-    headers: {
-      "accept": "application/json, text/plain, */*",
-      "x-oauth": "Bearer " + VENDOR_OAUTH,
-      "x-partner-id": VENDOR_PARTNER_ID,
-      "x-platform": "restapp_web_desktop",
-      "x-app-version": process.env.VENDOR_APP_VERSION || "1.169.0",
-      "x-language": "ru",
-      "x-device-id": "web_device_id",
-      "referer": VENDOR_API_URL + "/active",
-      "user-agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/150 Safari/537.36"
-    },
-    signal: AbortSignal.timeout(15000)
-  });
-  const text = await res.text();
-  let json = null;
-  try { json = JSON.parse(text); } catch (e) {}
-  // признак протухшего токена: 401/403, либо не-JSON (страница входа/капчи)
-  const authFail = res.status === 401 || res.status === 403 || (res.status >= 400 && !json) || json === null;
-  return { ok: res.ok, status: res.status, json, authFail };
+function pick(obj, keys) {
+  if (!obj || typeof obj !== "object") return undefined;
+  for (const k of keys) {
+    if (obj[k] !== undefined && obj[k] !== null) return obj[k];
+  }
+  return undefined;
 }
 
 function saveDiag(obj) {
   try { fs.writeFileSync(DIAG_FILE, JSON.stringify(obj)); } catch (e) { /* не критично */ }
+}
+
+// Внешний (невидимый снаружи) магик-префикс endpoint'а деталей: 
+// фактически GET /v1/order?order_nr=<id>. Проверено на тестовом заказе 261128-5186733 (статус released / items).
+async function fetchOrderDetail(orderNr) {
+  const r = await cabGet(ORDER_URL + "?order_nr=" + encodeURIComponent(orderNr), true);
+  if (r.ok && r.json) return r.json;
+  return null; // не нашли детали — вернём карточку из active
 }
 
 // ---------- Главный цикл ----------
@@ -191,20 +291,20 @@ async function main() {
   if (!VENDOR_PARTNER_ID) { console.error("Задайте VENDOR_PARTNER_ID в env"); process.exit(1); }
   if (!CHAT_ALERT && !CHAT_ORDERS) { console.error("Задайте CHAT_ALERT_ID и/или CHAT_ORDERS_ID"); process.exit(1); }
 
-  const seen = loadSeen();
+  const seen = loadSeen(); // Map<orderNr, lastStatus>
   let authWarned = false; // чтобы не спамить предупреждением о токене
 
   console.log("Vendor-поллер запущен, интервал", POLL_INTERVAL_MS, "ms");
   console.log("activeURL:", ACTIVE_URL);
+  console.log("orderURL:", ORDER_URL);
 
   async function tick() {
     let data;
     try {
-      data = await fetchActive();
+      data = await cabGet(ACTIVE_URL, true);
     } catch (e) {
       console.error("vendor fetch err:", e.message);
       saveDiag({ ts: new Date().toISOString(), ok: false, error: String(e.message || e) });
-      // сеть упала (не авторизация) — логируем в лог-чат и пропускаем тик
       await logError("Ошибка сети при запросе к кабинету Яндекс:\n" + e.message);
       return;
     }
@@ -230,10 +330,10 @@ async function main() {
       authWarned = false;
 
       const list = collectOrders(data.json);
-      let sentCount = 0;
-      let changed = false;
-      const seenBefore = seen.size;
-      // Помощь при диагностике: структура ответа кабинета (что реально приходит)
+      let sentNew = 0;      // сколько новых заказов отправили
+      let sentStatus = 0;   // сколько смен статуса отправили
+      const seenBefore = Object.keys(seen).length;
+      // Помощь при диагностике
       let respShape = {};
       if (data.json && typeof data.json === "object") {
         respShape.topKeys = Object.keys(data.json);
@@ -241,28 +341,46 @@ async function main() {
         respShape.isArray = Array.isArray(data.json);
         if (respShape.hasOrdersByStatus) {
           respShape.groups = data.json.orders_by_status.map(g => ({ status: g.status, n: Array.isArray(g.orders) ? g.orders.length : 0 }));
-          // снять имена ключей первого заказа (без значений — не светим персональные данные)
           for (const g of data.json.orders_by_status) {
             if (Array.isArray(g.orders) && g.orders.length) {
-              const o = g.orders[0];
-              respShape.firstOrderKeys = Object.keys(o);
+              respShape.firstOrderKeys = Object.keys(g.orders[0]);
               respShape.firstOrderStatus = g.status;
               break;
             }
           }
         }
-        else if (data.json.orders && Array.isArray(data.json.orders)) respShape.ordersIsArray = true, respShape.ordersN = data.json.orders.length;
       }
+
       for (const item of list) {
-        if (seen.has(item.id)) continue; // уже видели
-        seen.add(item.id);
-        changed = true;
-        // уведомляем о любом ранее не виденном заказе
-        if (CHAT_ALERT) await tgSend(CHAT_ALERT, "‼️ Яндекс ‼️", CHAT_ALERT_THREAD);
-        if (CHAT_ORDERS) await tgSend(CHAT_ORDERS, formatOrder(item.order), CHAT_ORDERS_THREAD);
-        sentCount++;
+        const prevStatus = seen[item.id] ?? null;
+        // договорись о статусе: приоритет — статус из активной карточки группы,
+        // но истинный статус в деталях. Сначала пробуем детали (там и позиции).
+        let detail = null;
+        try { detail = await fetchOrderDetail(item.id); } catch (e) { /* не критично */ }
+        const curStatus = detail && detail.status ? detail.status : item.status;
+
+        const isNew = prevStatus === null || prevStatus === undefined || seen[item.id] === undefined;
+
+        if (isNew) {
+          // первое появление заказа — шлём ПОЛНЫЙ заказ
+          seen[item.id] = curStatus || "";
+          await tgSend(CHAT_ALERT, "‼️ Яндекс ‼️", CHAT_ALERT_THREAD);
+          const body = detail ? formatOrder(detail) : formatOrder(item.order);
+          await tgSend(CHAT_ORDERS, body, CHAT_ORDERS_THREAD);
+          sentNew++;
+        } else if (curStatus && prevStatus !== curStatus) {
+          // смена статуса ранее виденного заказа — короткое сообщение (без повтора позиций)
+          seen[item.id] = curStatus;
+          const label = statusLabel(curStatus);
+          await tgSend(CHAT_ALERT, "‼️ Яндекс: " + label + " ‼️", CHAT_ALERT_THREAD);
+          const body = detail ? formatStatusChange(detail, prevStatus) : formatStatusChange(item.order, prevStatus);
+          await tgSend(CHAT_ORDERS, body, CHAT_ORDERS_THREAD);
+          sentStatus++;
+        }
+        // else: статус не менялся — ничего не шлём
       }
-      if (changed) saveSeen();
+
+      saveSeen(seen);
 
       saveDiag({
         ts: new Date().toISOString(),
@@ -271,8 +389,9 @@ async function main() {
         respShape,
         ordersTotal: list.length,
         orderIds: list.map(x => x.id),
-        newlySent: sentCount,
-        seenCount: seen.size,
+        newlySent: sentNew,
+        statusSent: sentStatus,
+        seenCount: Object.keys(seen).length,
         seenBefore: seenBefore,
         alertChat: CHAT_ALERT,
         alertThread: CHAT_ALERT_THREAD || null,
@@ -280,7 +399,7 @@ async function main() {
         ordersThread: CHAT_ORDERS_THREAD || null
       });
 
-      console.log(new Date().toISOString(), "orders seen:", list.length, "sent:", sentCount);
+      console.log(new Date().toISOString(), "orders seen:", list.length, "new:", sentNew, "statusChange:", sentStatus);
     } catch (e) {
       console.error("tick processing err:", e && e.stack || e);
       saveDiag({ ts: new Date().toISOString(), ok: false, error: String(e && e.message || e) });
