@@ -248,6 +248,15 @@ async function main() {
     let sentCount = 0;
     let changed = false;
     const seenBefore = seen.size;
+    // Помощь при диагностике: структура ответа кабинета (что реально приходит)
+    let respShape = {};
+    if (data.json && typeof data.json === "object") {
+      respShape.topKeys = Object.keys(data.json);
+      respShape.hasOrdersByStatus = Array.isArray(data.json.orders_by_status);
+      respShape.isArray = Array.isArray(data.json);
+      if (respShape.hasOrdersByStatus) respShape.groups = data.json.orders_by_status.map(g => ({ status: g.status, n: Array.isArray(g.orders) ? g.orders.length : 0 }));
+      else if (data.json.orders && Array.isArray(data.json.orders)) respShape.ordersIsArray = true, respShape.ordersN = data.json.orders.length;
+    }
     for (const item of list) {
       if (seen.has(item.id)) continue; // уже видели
       seen.add(item.id);
@@ -263,6 +272,7 @@ async function main() {
       ts: new Date().toISOString(),
       ok: true,
       httpStatus: data.status,
+      respShape,
       ordersTotal: list.length,
       orderIds: list.map(x => x.id),
       newlySent: sentCount,
