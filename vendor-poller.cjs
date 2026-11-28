@@ -218,19 +218,18 @@ async function main() {
     authWarned = false;
 
     const list = collectOrders(data.json);
-    const newTmp = new Set();
     let sentCount = 0;
+    let changed = false;
     for (const item of list) {
       if (seen.has(item.id)) continue; // уже видели
       seen.add(item.id);
-      newTmp.add(item.id);
-      // уведомляем только о новых заказах (status new) — но подстрахуемся: любой ранее не виденный
-      // заказ это потенциально новый. Отправляем.
+      changed = true;
+      // уведомляем о любом ранее не виденном заказе
       if (CHAT_ALERT) await tgSend(CHAT_ALERT, "‼️ Яндекс ‼️");
       if (CHAT_ORDERS) await tgSend(CHAT_ORDERS, formatOrder(item.order));
       sentCount++;
     }
-    if (newTmp.size) saveSeen();
+    if (changed) saveSeen();
 
     console.log(new Date().toISOString(), "orders seen:", list.length, "sent:", sentCount);
   }
