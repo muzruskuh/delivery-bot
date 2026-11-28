@@ -17,6 +17,8 @@
 //  BOT_TOKEN          — токен Telegram-бота (тот же, что у bot.cjs)
 //  CHAT_ALERT_ID      — чат, куда шлём "‼️Яндекс ‼️"
 //  CHAT_ORDERS_ID     — чат, куда шлём полный заказ
+//  CHAT_ORDERS_THREAD_ID — (опц.) в форумных группах — id темы, куда слать полный заказ
+//  CHAT_ALERT_THREAD_ID   — (опц.) в форумных группах — id темы, куда слать "‼️Яндекс ‼️"
 //  CHAT_ADMIN_ID      — чат, куда бот пишет "токен протух" (если нет — берём CHAT_ORDERS_ID)
 //  VENDOR_OAUTH       — Bearer-токен из кабинета (y0__...)
 //  VENDOR_PARTNER_ID  — x-partner-id из кабинета
@@ -27,6 +29,8 @@ const TOKEN = process.env.BOT_TOKEN || "";
 const CHAT_ALERT = Number(process.env.CHAT_ALERT_ID || 0);
 const CHAT_ORDERS = Number(process.env.CHAT_ORDERS_ID || CHAT_ALERT);
 const CHAT_ADMIN = Number(process.env.CHAT_ADMIN_ID || CHAT_ORDERS);
+const CHAT_ALERT_THREAD = Number(process.env.CHAT_ALERT_THREAD_ID || 0) || undefined;
+const CHAT_ORDERS_THREAD = Number(process.env.CHAT_ORDERS_THREAD_ID || 0) || undefined;
 const VENDOR_OAUTH = process.env.VENDOR_OAUTH || "";
 const VENDOR_PARTNER_ID = process.env.VENDOR_PARTNER_ID || "";
 const VENDOR_API_URL = (process.env.VENDOR_API_URL || "https://vendor.yandex.ru").replace(/\/+$/, "");
@@ -51,13 +55,15 @@ function saveSeen() {
 }
 
 // ---------- Telegram ----------
-async function tgSend(chatId, text) {
+async function tgSend(chatId, text, threadId) {
   if (!chatId || !text) return;
+  const payload = { chat_id: chatId, text: text.slice(0, 4000) };
+  if (threadId) payload.message_thread_id = threadId;
   try {
     const r = await fetch(TG_API + "/sendMessage", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ chat_id: chatId, text: text.slice(0, 4000) })
+      body: JSON.stringify(payload)
     });
     const j = await r.json();
     if (!j.ok) throw new Error("TG " + (j.description || "error"));
@@ -225,8 +231,8 @@ async function main() {
       seen.add(item.id);
       changed = true;
       // уведомляем о любом ранее не виденном заказе
-      if (CHAT_ALERT) await tgSend(CHAT_ALERT, "‼️ Яндекс ‼️");
-      if (CHAT_ORDERS) await tgSend(CHAT_ORDERS, formatOrder(item.order));
+      if (CHAT_ALERT) await tgSend(CHAT_ALERT, "‼️ Яндекс ‼️", CHAT_ALERT_THREAD);
+      if (CHAT_ORDERS) await tgSend(CHAT_ORDERS, formatOrder(item.order), CHAT_ORDERS_THREAD);
       sentCount++;
     }
     if (changed) saveSeen();
