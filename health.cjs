@@ -4,7 +4,7 @@ const http = require("http");
 const fs = require("fs");
 const PORT = process.env.PORT || 10000;
 const TOKEN = process.env.BOT_TOKEN || "";
-const VER = "v1.1.0"; // маркер версии — меняй при передеплое, виден в health
+const VER = "v1.2.0"; // маркер версии — меняй при передеплое, виден в health
 const DIAG_FILE = __dirname + "/.poller-diag.json";
 
 async function checkTelegram() {

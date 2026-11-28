@@ -10,18 +10,18 @@
 //     GET /v1/order?order_nr=<id> — оттуда берём ПОЗИЦИИ (названия, кол-во, цена, вес).
 //  3. Помнит для каждого заказа его последний статус (файл .seen-orders).
 //  4. Новый заказ:
-//       - в CHAT_ALERT_ID  -> "‼️Яндекс ‼️"
-//       - в CHAT_ORDERS_ID -> полный заказ со составом
+//       - в CHAT_ALERT_ID  -> короткое "‼️ Яндекс: новый заказ ‼️" (ТОЛЬКО об этом)
+//       - в CHAT_ORDERS_ID -> полный заказ со составом (это и есть «чат доставки»)
 //     Смена статуса ранее виденного заказа (accepted -> ready -> ...):
-//       - в CHAT_ALERT_ID  -> короткое "‼️Яндекс: <статус> ‼️"
-//       - в CHAT_ORDERS_ID -> короткое сообщение «Статус изменился: <статус>» (без повтора позиций)
+//       - в CHAT_ALERT_ID  -> НИЧЕГО (общий чат не получает статусы, только «новый заказ»)
+//       - в CHAT_ORDERS_ID -> короткое "‼️ Яндекс: <статус> ‼️" + номер заказа
 //  5. Если токен протух (401/403/редирект на вход) -> пишет САМ в CHAT_ADMIN_ID,
 //     что нужно вставить свежий токен в env (и только один раз, без спама).
 
 // ENV:
 //  BOT_TOKEN          — токен Telegram-бота (тот же, что у bot.cjs)
-//  CHAT_ALERT_ID      — чат, куда шлём короткие уведомления ("‼️Яндекс ‼️" / смену статуса)
-//  CHAT_ORDERS_ID     — чат, куда шлём полный заказ
+//  CHAT_ALERT_ID      — «общий» чат: сюда идёт ТОЛЬКО короткое "‼️ Яндекс: новый заказ ‼️"
+//  CHAT_ORDERS_ID     — «чат доставки»: сюда идёт полный заказ + короткие смены статуса
 //  CHAT_ORDERS_THREAD_ID — (опц.) в форумных группах — id темы, куда слать полный заказ
 //  CHAT_ALERT_THREAD_ID   — (опц.) в форумных группах — id темы, куда слать короткие уведомления
 //  CHAT_ADMIN_ID      — лог-чат: бот пишет сюда ТЕХНИЧЕСКИЕ сообщения (токен протух,
@@ -201,24 +201,17 @@ function formatOrder(detail) {
   return lines.join("\n");
 }
 
-// Короткое сообщение о СМЕНЕ статуса ранее виденного заказа.
-function formatStatusChange(detail, oldStatus) {
+// Короткое сообщение о СМЕНЕ статуса ранее виденного заказа (только в чат доставки).
+// Формат — алерт «‼️ Яндекс: <статус> ‼️» + номер заказа (иначе в чате с несколькими
+// заказами непонятно, о каком речь). Позиции не повторяем.
+function formatStatusChange(detail) {
   const id = detail.order_nr || detail.orderNr || detail.id || "";
   const status = detail.status || "";
-  const deliveryStatus = detail.delivery_status || "";
+  const label = statusLabel(status);
   const lines = [];
-  lines.push("🔄 Заказ " + id);
-  if (oldStatus) lines.push("Был: " + oldStatus);
-  lines.push("Стал: " + status + (deliveryStatus && deliveryStatus !== status ? " (" + deliveryStatus + ")" : ""));
-  if (Array.isArray(detail.items) && detail.items.length) {
-    lines.push("🧾 " + detail.items_count + " поз.");
-  }
-  const sum = detail.sum;
-  if (sum !== undefined && sum !== null) {
-    let cur = "";
-    if (detail.currency && typeof detail.currency === "object") cur = detail.currency.text || detail.currency.code || "";
-    lines.push("💰 " + sum + (cur ? " " + cur : ""));
-  }
+  if (label) lines.push("‼️ Яндекс: " + label + " ‼️");
+  else if (status) lines.push("‼️ Яндекс: " + status + " ‼️");
+  if (id) lines.push("Заказ " + id);
   return lines.join("\n");
 }
 
@@ -362,18 +355,19 @@ async function main() {
         const isNew = prevStatus === null || prevStatus === undefined || seen[item.id] === undefined;
 
         if (isNew) {
-          // первое появление заказа — шлём ПОЛНЫЙ заказ
+          // первое появление заказа
           seen[item.id] = curStatus || "";
-          await tgSend(CHAT_ALERT, "‼️ Яндекс ‼️", CHAT_ALERT_THREAD);
+          // ОБЩИЙ чат — только «новый заказ» и всё.
+          await tgSend(CHAT_ALERT, "‼️ Яндекс: новый заказ ‼️", CHAT_ALERT_THREAD);
+          // ЧАТ ДОСТАВКИ — полный заказ со составом.
           const body = detail ? formatOrder(detail) : formatOrder(item.order);
           await tgSend(CHAT_ORDERS, body, CHAT_ORDERS_THREAD);
           sentNew++;
         } else if (curStatus && prevStatus !== curStatus) {
-          // смена статуса ранее виденного заказа — короткое сообщение (без повтора позиций)
+          // смена статуса ранее виденного заказа — короткое сообщение, ТОЛЬКО в чат доставки
+          // (общий чат статусами не спамим). Позиции не повторяем.
           seen[item.id] = curStatus;
-          const label = statusLabel(curStatus);
-          await tgSend(CHAT_ALERT, "‼️ Яндекс: " + label + " ‼️", CHAT_ALERT_THREAD);
-          const body = detail ? formatStatusChange(detail, prevStatus) : formatStatusChange(item.order, prevStatus);
+          const body = detail ? formatStatusChange(detail) : formatStatusChange(item.order);
           await tgSend(CHAT_ORDERS, body, CHAT_ORDERS_THREAD);
           sentStatus++;
         }
