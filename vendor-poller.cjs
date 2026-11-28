@@ -51,6 +51,8 @@ async function logError(msg) {
 const TG_API = "https://api.telegram.org/bot" + TOKEN;
 const ACTIVE_URL = VENDOR_API_URL + "/4.0/restapp-front/eats-restapp-orders/v2/active";
 const SEEN_FILE = __dirname + "/.seen-orders";
+// Диагностика: поллер пишет сюда итог каждого тика, health-сервер отдаёт его на /diag.
+const DIAG_FILE = __dirname + "/.poller-diag.json";
 
 const fs = require("fs");
 
@@ -194,6 +196,10 @@ async function fetchActive() {
   return { ok: res.ok, status: res.status, json, authFail };
 }
 
+function saveDiag(obj) {
+  try { fs.writeFileSync(DIAG_FILE, JSON.stringify(obj)); } catch (e) { /* не критично */ }
+}
+
 // ---------- Главный цикл ----------
 async function main() {
   if (!TOKEN) { console.error("Задайте BOT_TOKEN"); process.exit(1); }
@@ -213,6 +219,7 @@ async function main() {
       data = await fetchActive();
     } catch (e) {
       console.error("vendor fetch err:", e.message);
+      saveDiag({ ts: new Date().toISOString(), ok: false, error: String(e.message || e) });
       // сеть упала (не авторизация) — логируем в лог-чат и пропускаем тик
       await logError("Ошибка сети при запросе к кабинету Яндекс:\n" + e.message);
       return;
@@ -220,6 +227,7 @@ async function main() {
 
     if (data.authFail) {
       console.error("vendor auth FAIL, status", data.status);
+      saveDiag({ ts: new Date().toISOString(), ok: false, authFail: true, status: data.status });
       if (!authWarned) {
         authWarned = true;
         await tgSend(CHAT_ADMIN,
@@ -239,6 +247,7 @@ async function main() {
     const list = collectOrders(data.json);
     let sentCount = 0;
     let changed = false;
+    const seenBefore = seen.size;
     for (const item of list) {
       if (seen.has(item.id)) continue; // уже видели
       seen.add(item.id);
@@ -249,6 +258,21 @@ async function main() {
       sentCount++;
     }
     if (changed) saveSeen();
+
+    saveDiag({
+      ts: new Date().toISOString(),
+      ok: true,
+      httpStatus: data.status,
+      ordersTotal: list.length,
+      orderIds: list.map(x => x.id),
+      newlySent: sentCount,
+      seenCount: seen.size,
+      seenBefore: seenBefore,
+      alertChat: CHAT_ALERT,
+      alertThread: CHAT_ALERT_THREAD || null,
+      ordersChat: CHAT_ORDERS,
+      ordersThread: CHAT_ORDERS_THREAD || null
+    });
 
     console.log(new Date().toISOString(), "orders seen:", list.length, "sent:", sentCount);
   }

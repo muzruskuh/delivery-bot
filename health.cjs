@@ -1,9 +1,11 @@
 // Мини-HTTP-сервер для Render: держит сервис живым и отвечает на проверки.
 // Render ожидает, что Web Service слушает PORT (из env, выдаёт Render сам).
 const http = require("http");
+const fs = require("fs");
 const PORT = process.env.PORT || 10000;
 const TOKEN = process.env.BOT_TOKEN || "";
 const VER = "v1.0.0"; // маркер версии — меняй при передеплое, виден в health
+const DIAG_FILE = __dirname + "/.poller-diag.json";
 
 async function checkTelegram() {
   try {
@@ -35,6 +37,13 @@ const server = http.createServer(async (req, res) => {
     }
     parts.push("<p><a href='/'>обновить</a></p>");
     res.end(parts.join("\n"));
+  } else if (req.url === "/diag") {
+    // Диагностика поллера заказов: последний тик (что видит из кабинета, что отправил)
+    res.setHeader("Content-Type", "application/json; charset=utf-8");
+    let d = null;
+    try { d = JSON.parse(fs.readFileSync(DIAG_FILE, "utf8")); } catch (e) { /* файла ещё нет */ }
+    if (!d) { res.end(JSON.stringify({ ok: false, error: "diag-файл ещё не создан поллером", path: DIAG_FILE })); return; }
+    res.end(JSON.stringify(d, null, 2));
   } else {
     res.statusCode = 404;
     res.end("not found");
