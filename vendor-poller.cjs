@@ -254,7 +254,18 @@ async function main() {
       respShape.topKeys = Object.keys(data.json);
       respShape.hasOrdersByStatus = Array.isArray(data.json.orders_by_status);
       respShape.isArray = Array.isArray(data.json);
-      if (respShape.hasOrdersByStatus) respShape.groups = data.json.orders_by_status.map(g => ({ status: g.status, n: Array.isArray(g.orders) ? g.orders.length : 0 }));
+      if (respShape.hasOrdersByStatus) {
+        respShape.groups = data.json.orders_by_status.map(g => ({ status: g.status, n: Array.isArray(g.orders) ? g.orders.length : 0 }));
+        // снять имена ключей первого заказа (без значений — не светим персональные данные)
+        for (const g of data.json.orders_by_status) {
+          if (Array.isArray(g.orders) && g.orders.length) {
+            const o = g.orders[0];
+            respShape.firstOrderKeys = Object.keys(o);
+            respShape.firstOrderStatus = g.status;
+            break;
+          }
+        }
+      }
       else if (data.json.orders && Array.isArray(data.json.orders)) respShape.ordersIsArray = true, respShape.ordersN = data.json.orders.length;
     }
     for (const item of list) {
