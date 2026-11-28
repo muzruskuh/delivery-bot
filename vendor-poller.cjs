@@ -19,7 +19,9 @@
 //  CHAT_ORDERS_ID     — чат, куда шлём полный заказ
 //  CHAT_ORDERS_THREAD_ID — (опц.) в форумных группах — id темы, куда слать полный заказ
 //  CHAT_ALERT_THREAD_ID   — (опц.) в форумных группах — id темы, куда слать "‼️Яндекс ‼️"
-//  CHAT_ADMIN_ID      — чат, куда бот пишет "токен протух" (если нет — берём CHAT_ORDERS_ID)
+//  CHAT_ADMIN_ID      — лог-чат: бот пишет сюда ТЕХНИЧЕСКИЕ сообщения (токен протух,
+//                       ошибки сети/Telegram). СЛУЖЕБНАЯ почта, отдельно от чатов с людьми.
+//                       (если нет — берём CHAT_ORDERS_ID)
 //  VENDOR_OAUTH       — Bearer-токен из кабинета (y0__...)
 //  VENDOR_PARTNER_ID  — x-partner-id из кабинета
 //  VENDOR_API_URL     — по умолчанию https://vendor.yandex.ru
@@ -28,13 +30,23 @@
 const TOKEN = process.env.BOT_TOKEN || "";
 const CHAT_ALERT = Number(process.env.CHAT_ALERT_ID || 0);
 const CHAT_ORDERS = Number(process.env.CHAT_ORDERS_ID || CHAT_ALERT);
-const CHAT_ADMIN = Number(process.env.CHAT_ADMIN_ID || CHAT_ORDERS);
+const CHAT_ADMIN = Number(process.env.CHAT_ADMIN_ID || CHAT_ORDERS); // лог-чат для тех. сообщений
 const CHAT_ALERT_THREAD = Number(process.env.CHAT_ALERT_THREAD_ID || 0) || undefined;
 const CHAT_ORDERS_THREAD = Number(process.env.CHAT_ORDERS_THREAD_ID || 0) || undefined;
 const VENDOR_OAUTH = process.env.VENDOR_OAUTH || "";
 const VENDOR_PARTNER_ID = process.env.VENDOR_PARTNER_ID || "";
 const VENDOR_API_URL = (process.env.VENDOR_API_URL || "https://vendor.yandex.ru").replace(/\/+$/, "");
 const POLL_INTERVAL_MS = Number(process.env.POLL_INTERVAL_MS || 30000);
+
+// Анти-спам: технические сообщения об ошибках шлём в лог-чат не чаще раза в 10 минут.
+const ERR_LOG_INTERVAL_MS = 10 * 60 * 1000;
+let lastErrLog = 0;
+async function logError(msg) {
+  const now = Date.now();
+  if (now - lastErrLog < ERR_LOG_INTERVAL_MS) return; // уже писали недавно — не спамим
+  lastErrLog = now;
+  await tgSend(CHAT_ADMIN, "⚠️ Служебное (лог):\n" + msg);
+}
 
 const TG_API = "https://api.telegram.org/bot" + TOKEN;
 const ACTIVE_URL = VENDOR_API_URL + "/4.0/restapp-front/eats-restapp-orders/v2/active";
@@ -201,7 +213,8 @@ async function main() {
       data = await fetchActive();
     } catch (e) {
       console.error("vendor fetch err:", e.message);
-      // сеть упала (не авторизация) — просто пропустить тик
+      // сеть упала (не авторизация) — логируем в лог-чат и пропускаем тик
+      await logError("Ошибка сети при запросе к кабинету Яндекс:\n" + e.message);
       return;
     }
 
