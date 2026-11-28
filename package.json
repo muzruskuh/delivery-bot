@@ -1,0 +1,14 @@
+{
+  "name": "delivery-bot",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Шаблон телеграм-бота доставки на Render (health + персистентный offset)",
+  "main": "bot.cjs",
+  "scripts": {
+    "start": "./start.sh"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "license": "UNLICENSED"
+}
