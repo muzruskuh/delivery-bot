@@ -221,68 +221,73 @@ async function main() {
           "⚠️ Яндекс: доступ к кабинету потерян (токен протух или лимит).\n" +
           "Чтобы заказы продолжали приходить:\n" +
           "1) Открой vendor.yandex.ru и войди в аккаунт.\n" +
-          "2) Скопируй свежий токен из DevTools (Network → /v2/active → заголовок x-oauth = Bearer y0__...).\n" +
+          "2) Скопируй свежый токен из DevTools (Network → /v2/active → заголовок x-oauth = Bearer y0__...).\n" +
           "3) На Render в Environment обнови VENDOR_OAUTH и перезапусти сервис.\n" +
           "Бот сам напишет, когда токен надо обновить в следующий раз.");
       }
       return;
     }
 
-    // авторизация ок — сброс предупреждения
-    authWarned = false;
+    try {
+      // авторизация ок — сброс предупреждения
+      authWarned = false;
 
-    const list = collectOrders(data.json);
-    let sentCount = 0;
-    let changed = false;
-    const seenBefore = seen.size;
-    // Помощь при диагностике: структура ответа кабинета (что реально приходит)
-    let respShape = {};
-    if (data.json && typeof data.json === "object") {
-      respShape.topKeys = Object.keys(data.json);
-      respShape.hasOrdersByStatus = Array.isArray(data.json.orders_by_status);
-      respShape.isArray = Array.isArray(data.json);
-      if (respShape.hasOrdersByStatus) {
-        respShape.groups = data.json.orders_by_status.map(g => ({ status: g.status, n: Array.isArray(g.orders) ? g.orders.length : 0 }));
-        // снять имена ключей первого заказа (без значений — не светим персональные данные)
-        for (const g of data.json.orders_by_status) {
-          if (Array.isArray(g.orders) && g.orders.length) {
-            const o = g.orders[0];
-            respShape.firstOrderKeys = Object.keys(o);
-            respShape.firstOrderStatus = g.status;
-            break;
+      const list = collectOrders(data.json);
+      let sentCount = 0;
+      let changed = false;
+      const seenBefore = seen.size;
+      // Помощь при диагностике: структура ответа кабинета (что реально приходит)
+      let respShape = {};
+      if (data.json && typeof data.json === "object") {
+        respShape.topKeys = Object.keys(data.json);
+        respShape.hasOrdersByStatus = Array.isArray(data.json.orders_by_status);
+        respShape.isArray = Array.isArray(data.json);
+        if (respShape.hasOrdersByStatus) {
+          respShape.groups = data.json.orders_by_status.map(g => ({ status: g.status, n: Array.isArray(g.orders) ? g.orders.length : 0 }));
+          // снять имена ключей первого заказа (без значений — не светим персональные данные)
+          for (const g of data.json.orders_by_status) {
+            if (Array.isArray(g.orders) && g.orders.length) {
+              const o = g.orders[0];
+              respShape.firstOrderKeys = Object.keys(o);
+              respShape.firstOrderStatus = g.status;
+              break;
+            }
           }
         }
+        else if (data.json.orders && Array.isArray(data.json.orders)) respShape.ordersIsArray = true, respShape.ordersN = data.json.orders.length;
       }
-      else if (data.json.orders && Array.isArray(data.json.orders)) respShape.ordersIsArray = true, respShape.ordersN = data.json.orders.length;
-    }
-    for (const item of list) {
-      if (seen.has(item.id)) continue; // уже видели
-      seen.add(item.id);
-      changed = true;
-      // уведомляем о любом ранее не виденном заказе
-      if (CHAT_ALERT) await tgSend(CHAT_ALERT, "‼️ Яндекс ‼️", CHAT_ALERT_THREAD);
-      if (CHAT_ORDERS) await tgSend(CHAT_ORDERS, formatOrder(item.order), CHAT_ORDERS_THREAD);
-      sentCount++;
-    }
-    if (changed) saveSeen();
+      for (const item of list) {
+        if (seen.has(item.id)) continue; // уже видели
+        seen.add(item.id);
+        changed = true;
+        // уведомляем о любом ранее не виденном заказе
+        if (CHAT_ALERT) await tgSend(CHAT_ALERT, "‼️ Яндекс ‼️", CHAT_ALERT_THREAD);
+        if (CHAT_ORDERS) await tgSend(CHAT_ORDERS, formatOrder(item.order), CHAT_ORDERS_THREAD);
+        sentCount++;
+      }
+      if (changed) saveSeen();
 
-    saveDiag({
-      ts: new Date().toISOString(),
-      ok: true,
-      httpStatus: data.status,
-      respShape,
-      ordersTotal: list.length,
-      orderIds: list.map(x => x.id),
-      newlySent: sentCount,
-      seenCount: seen.size,
-      seenBefore: seenBefore,
-      alertChat: CHAT_ALERT,
-      alertThread: CHAT_ALERT_THREAD || null,
-      ordersChat: CHAT_ORDERS,
-      ordersThread: CHAT_ORDERS_THREAD || null
-    });
+      saveDiag({
+        ts: new Date().toISOString(),
+        ok: true,
+        httpStatus: data.status,
+        respShape,
+        ordersTotal: list.length,
+        orderIds: list.map(x => x.id),
+        newlySent: sentCount,
+        seenCount: seen.size,
+        seenBefore: seenBefore,
+        alertChat: CHAT_ALERT,
+        alertThread: CHAT_ALERT_THREAD || null,
+        ordersChat: CHAT_ORDERS,
+        ordersThread: CHAT_ORDERS_THREAD || null
+      });
 
-    console.log(new Date().toISOString(), "orders seen:", list.length, "sent:", sentCount);
+      console.log(new Date().toISOString(), "orders seen:", list.length, "sent:", sentCount);
+    } catch (e) {
+      console.error("tick processing err:", e && e.stack || e);
+      saveDiag({ ts: new Date().toISOString(), ok: false, error: String(e && e.message || e) });
+    }
   }
 
   // первый тик сразу
