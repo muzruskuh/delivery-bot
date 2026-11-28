@@ -262,6 +262,15 @@ async function main() {
             const o = g.orders[0];
             respShape.firstOrderKeys = Object.keys(o);
             respShape.firstOrderStatus = g.status;
+            // временно: полная структура первого заказа для доводки парсинга (типы и размеры полей)
+            respShape.firstOrderShape = {};
+            for (const k of Object.keys(o)) {
+              const v = o[k];
+              if (v === null) respShape.firstOrderShape[k] = "null";
+              else if (Array.isArray(v)) respShape.firstOrderShape[k] = "array[" + v.length + "]";
+              else if (typeof v === "object") respShape.firstOrderShape[k] = "object:" + Object.keys(v).join(",");
+              else respShape.firstOrderShape[k] = typeof v;
+            }
             break;
           }
         }
