@@ -40,11 +40,14 @@ async function tg(method, payload) {
 }
 
 // Отправить сообщение: в лог-чат (если задан), иначе в исходный чат.
-async function sendLog(text, fallbackChatId) {
+// threadId — в форумных группах отвечаем в ту же тему, чтобы не ловить TOPIC_CLOSED.
+async function sendLog(text, fallbackChatId, threadId) {
   const target = CHAT_LOG_ID || fallbackChatId;
   if (!target) return;
   console.log("sendLog -> " + target + ": " + text.split("\n")[0]);
-  await tg("sendMessage", { chat_id: target, text }).catch((e) => console.log("sendLog ERR " + e.message));
+  const payload = { chat_id: target, text };
+  if (threadId) payload.message_thread_id = threadId;
+  await tg("sendMessage", payload).catch((e) => console.log("sendLog ERR " + e.message));
 }
 
 // ===== ЗАГОТОВКА ЛОГИКИ ДОСТАВКИ — ДОРАБОТАЙ ЗДЕСЬ =====
@@ -90,12 +93,15 @@ async function main() {
       const chatId = u.message.chat.id;
       try {
         const txt = u.message.text.trim();
+        const threadId = u.message.message_thread_id; // в форумных группах — какая тема
         if (/^\/id\b/i.test(txt)) {
-          await tg("sendMessage", { chat_id: chatId, text: "ID этого чата: " + chatId });
+          const payload = { chat_id: chatId, text: "ID этого чата: " + chatId };
+          if (threadId) payload.message_thread_id = threadId;
+          await tg("sendMessage", payload);
           continue;
         }
         const reply = await handleIncoming(u.message.text, chatId);
-        if (reply !== false) await sendLog(reply, chatId);
+        if (reply !== false) await sendLog(reply, chatId, threadId);
       } catch (e) {
         console.error("handle ERR:", e.message);
       }
