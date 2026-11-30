@@ -165,6 +165,18 @@ function formatOrder(detail) {
       } else {
         lines.push(" • " + name + unit + price);
       }
+      // модификаторы/допы (options) — например «омлет + сосиска»
+      if (Array.isArray(it.options) && it.options.length) {
+        for (const opt of it.options) {
+          const oname = opt.name || "";
+          if (!oname) continue;
+          const oqty = opt.quantity !== undefined && opt.quantity !== null ? opt.quantity : "";
+          let oprice = "";
+          if (opt.sum !== undefined && opt.sum !== null) oprice = " · " + opt.sum + (curSign || "");
+          const oline = oqty !== "" && oqty !== 1 ? " ×" + oqty : "";
+          lines.push("     ↳ " + oname + oline + oprice);
+        }
+      }
     }
   } else {
     const countLine = detail.items_count !== undefined && detail.items_count !== null
